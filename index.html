@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="DramBoost">
+<title>DramBoost</title>
+<style>
+:root{--bg:#120d0a;--card:#1f1712;--line:#3a2c22;--ink:#f7eee4;--dim:#b7a596;--amber:#f2a33a;--green:#4cc38a;--red:#ef6a5b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,sans-serif;padding-bottom:90px}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;max-width:860px;margin:auto}
+h1{font-size:20px;margin:0}h1 b{color:var(--amber)}h2{font-size:17px;margin:18px 0 8px}
+main{max-width:860px;margin:auto;padding:0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px}
+.row{display:flex;gap:10px;align-items:center}.row>*{min-width:0}.grow{flex:1}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.stat{text-align:center}.stat b{display:block;font-size:26px}.dim,small{color:var(--dim);font-size:13px}
+input,textarea,select{width:100%;background:#130e0b;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:11px;font:inherit;margin:4px 0}
+textarea{min-height:90px}
+button{background:var(--amber);color:#1b1108;border:0;border-radius:10px;padding:11px 15px;font:600 15px inherit;font-family:inherit;cursor:pointer}
+button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:disabled{opacity:.5}
+img.th{width:128px;aspect-ratio:16/9;object-fit:cover;border-radius:10px;flex:none}
+img.big{width:100%;border-radius:12px;aspect-ratio:16/9;object-fit:cover}
+.pill{display:inline-block;border-radius:99px;padding:2px 9px;font-size:13px;font-weight:700;background:#33271e}
+.good{color:var(--green)}.bad{color:var(--red)}.mid{color:var(--amber)}
+.tag{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:5px 11px;margin:3px;font-size:14px;cursor:pointer}
+.bar{height:8px;background:#33271e;border-radius:9px;overflow:hidden}.bar i{display:block;height:100%;background:var(--amber)}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:center;background:#1a130f;border-top:1px solid var(--line);padding:6px 4px env(safe-area-inset-bottom)}
+nav button{background:none;color:var(--dim);flex:1;max-width:130px;font-size:12px;padding:6px 2px}
+nav button span{display:block;font-size:20px}nav button.on{color:var(--amber)}
+.ai{white-space:pre-wrap}
+ul.check{list-style:none;padding:0;margin:8px 0}ul.check li{padding:5px 0;border-bottom:1px solid var(--line)}
+</style>
+</head>
+<body>
+<header><h1>Dram<b>Boost</b></h1><span class="dim" id="quota"></span></header>
+<main id="view"></main>
+<nav id="nav"></nav>
+<script>
+'use strict';
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem('db_'+k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem('db_'+k,JSON.stringify(v))}catch{}};
+const S=load('set',{yt:'',gem:'',handle:'@whiskyloverssociety',niche:'Whisky and spirits reviews, including South African whisky and brandy. Audience: whisky lovers.'});
+let ME=null,VIDS=[],TAB='home';
+const fmt=n=>n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?(n/1e3).toFixed(1)+'K':String(Math.round(n));
+const median=a=>{if(!a.length)return 0;const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2};
+const age=v=>Math.max(1,(Date.now()-new Date(v.snippet.publishedAt))/864e5);
+const views=v=>+v.statistics?.viewCount||0;
+const vpd=v=>views(v)/age(v);
+const thumb=v=>esc((v.snippet.thumbnails.medium||v.snippet.thumbnails.default||{}).url);
+const cls=n=>n>=70?'good':n>=45?'mid':'bad';
+
+/* ---------- YouTube ---------- */
+const day=()=>new Date().toLocaleDateString('en-CA',{timeZone:'America/Los_Angeles'});
+function searches(add){let q=load('q',{});if(q.d!==day())q={d:day(),n:0};if(add){q.n++;save('q',q)}$('#quota').textContent=`Searches today: ${q.n}/100`}
+async function yt(path,params){
+  if(!S.yt)throw new Error('Add your free YouTube API key in Setup first.');
+  if(path==='search')searches(true);
+  const r=await fetch(`https://www.googleapis.com/youtube/v3/${path}?`+new URLSearchParams({...params,key:S.yt}));
+  const j=await r.json();
+  if(!r.ok)throw new Error('YouTube: '+(j.error?.message||r.status).replace(/<[^>]+>/g,''));
+  return j;
+}
+async function channel(handle){
+  const h=handle.trim().replace(/^https?:\/\/(www\.)?youtube\.com\//,'').split(/[/?]/)[0];
+  const p=/^UC[\w-]{22}$/.test(h)?{id:h}:{forHandle:h.startsWith('@')?h:'@'+h};
+  const c=(await yt('channels',{part:'snippet,statistics,contentDetails',...p})).items?.[0];
+  if(!c)throw new Error('Channel not found: '+handle);
+  return c;
+}
+async function videosById(ids){
+  const out=[];
+  for(let i=0;i<ids.length;i+=50)out.push(...(await yt('videos',{part:'snippet,statistics,contentDetails',id:ids.slice(i,i+50).join(',')})).items);
+  return out;
+}
+async function uploads(c,n=50){
+  const l=await yt('playlistItems',{part:'contentDetails',playlistId:c.contentDetails.relatedPlaylists.uploads,maxResults:n});
+  return videosById(l.items.map(i=>i.contentDetails.videoId));
+}
+async function loadMe(force){
+  if(ME&&!force)return;
+  ME=await channel(S.handle);VIDS=await uploads(ME);
+}
+/* Google's own suggestion feed (unofficial); loaded as JSONP */
+function suggest(q){return new Promise(res=>{
+  const n='sg'+Math.random().toString(36).slice(2),s=document.createElement('script');
+  const done=v=>{clearTimeout(t);delete window[n];s.remove();res(v)};
+  const t=setTimeout(()=>done([]),5000);
+  window[n]=d=>done((d?.[1]||[]).map(x=>Array.isArray(x)?x[0]:x));
+  s.onerror=()=>done([]);
+  s.src=`https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&q=${encodeURIComponent(q)}&jsonp=${n}`;
+  document.head.append(s);
+})}
+
+/* ---------- Gemini (optional) ---------- */
+async function ai(prompt,image){
+  if(!S.gem)throw new Error('NOKEY');
+  const parts=[{text:`You are a YouTube growth coach for this channel: ${S.niche}\nBe honest and specific. Never promise views, never suggest misleading clickbait. Do not invent facts about a video or a bottle. Use plain text, no markdown symbols.\n\n${prompt}`}];
+  if(image)parts.push({inline_data:image});
+  let msg='';
+  for(const m of ['gemini-3.8-flash','gemini-3.5-flash-lite']){
+    const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':S.gem},body:JSON.stringify({contents:[{parts}]})});
+    const j=await r.json();
+    if(r.ok)return (j.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join('')||'No answer returned.';
+    msg=j.error?.message||r.status;
+  }
+  throw new Error('Gemini: '+msg);
+}
+async function copy(t,btn){try{await navigator.clipboard.writeText(t);if(btn){const o=btn.textContent;btn.textContent='Copied ✓';setTimeout(()=>btn.textContent=o,1500)}}catch{prompt('Copy this:',t)}}
+async function askInto(el,prompt_,image){
+  el.innerHTML='<div class="card dim">Thinking…</div>';
+  try{const a=await ai(prompt_,image);
+    el.innerHTML=`<div class="card"><div class="ai">${esc(a)}</div><br><button class="alt">Copy</button></div>`;
+    el.querySelector('button').onclick=e=>copy(a,e.target);
+  }catch(e){
+    if(e.message!=='NOKEY'){el.innerHTML=errBox(e);return}
+    el.innerHTML=`<div class="card">No Gemini key yet. Copy this request and paste it into Claude${image?', together with your thumbnail':''}.<br><br><button>Copy request</button></div>`;
+    el.querySelector('button').onclick=ev=>copy(`My YouTube channel: ${S.niche}\n\n${prompt_}`,ev.target);
+  }
+}
+const errBox=e=>`<div class="card bad">${esc(e.message)}</div>`;
+
+/* ---------- SEO score ---------- */
+const STOP=new Set('the a an and or of to in on for with is it my this that i vs from your you at'.split(' '));
+const words=s=>(s.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[]).filter(w=>w.length>1&&!STOP.has(w));
+function score(title,desc,tags,kw){
+  const t=title.toLowerCase(),d=desc.toLowerCase(),k=kw.trim().toLowerCase();
+  const main=k||words(title).slice(0,3).join(' ');
+  const has=x=>words(main).length&&words(main).every(w=>x.includes(w));
+  const c=[
+    [15,title.length>=40&&title.length<=70,'Title is 40–70 characters',`now ${title.length}`],
+    [15,!!k&&has(t),'Target keyword is in the title',k?'':'enter a keyword'],
+    [10,!!k&&has(d.slice(0,200)),'Keyword in first 200 characters of description',''],
+    [15,words(desc).length>=100,'Description has 100+ useful words',`now ${words(desc).length}`],
+    [10,/(^|\n)\s*0?0:00\b/.test(desc),'Chapters starting at 0:00',''],
+    [5,/#\p{L}/u.test(desc),'Has hashtags',''],
+    [5,/https?:\/\//.test(desc),'Links to a playlist, video or social page',''],
+    [10,tags.length>=8,'8 or more tags',`now ${tags.length}`],
+    [5,!!k&&tags.some(x=>has(x.toLowerCase())),'Keyword appears in a tag',''],
+    [10,/\d|\?|\bvs\b|best|worth|honest|top/i.test(title),'Title gives a reason to click (number, question, “vs”, “worth it”)','']
+  ];
+  return {total:c.reduce((a,x)=>a+(x[1]?x[0]:0),0),checks:c};
+}
+const checklist=r=>`<div class="stat"><b class="${cls(r.total)}">${r.total}/100</b><small>SEO checklist score</small></div><ul class="check">${r.checks.map(([p,ok,l,n])=>`<li><span class="${ok?'good':'bad'}">${ok?'✓':'✗'}</span> ${l} <small>${esc(n)} ${ok?'':'+'+p}</small></li>`).join('')}</ul>`;
+
+/* ---------- Screens ---------- */
+const perf=(v,base)=>base?Math.round((vpd(v)/base-1)*100):0;
+const baseline=v=>median(VIDS.slice(VIDS.indexOf(v)+1,VIDS.indexOf(v)+11).map(vpd));
+const pct=p=>`<span class="pill ${p>=0?'good':'bad'}">${p>=0?'+':''}${p}%</span>`;
+const vrow=(v,extra,attr='')=>`<div class="card row" ${attr}><img class="th" src="${thumb(v)}" alt=""><div class="grow"><div>${esc(v.snippet.title)}</div><small>${fmt(views(v))} views · ${fmt(vpd(v))}/day ${extra||''}</small></div></div>`;
+const need=()=>!S.yt?`<div class="card">Add your free YouTube key to start.<br><br><button data-go="set">Open Setup</button></div>`:'';
+
+const screens={
+async home(el){
+  if(need()){el.innerHTML=need();return}
+  await loadMe();
+  const s=ME.statistics,v=VIDS[0];
+  if(!v){el.innerHTML='<div class="card">No public videos found.</div>';return}
+  const p=perf(v,baseline(v)),rank=[...VIDS.slice(0,10)].sort((a,b)=>vpd(b)-vpd(a)).indexOf(v)+1;
+  const next=(t)=>{const step=10**Math.floor(Math.log10(Math.max(t,10)))/2;return Math.floor(t/step+1)*step};
+  const goal=(n,l)=>`<div class="card"><div class="row"><span class="grow">${l}: ${fmt(n)}</span><small>next ${fmt(next(n))}</small></div><div class="bar"><i style="width:${Math.min(100,n/next(n)*100)}%"></i></div></div>`;
+  el.innerHTML=`<div class="card grid"><div class="stat"><b>${fmt(+s.subscriberCount)}</b><small>subscribers</small></div><div class="stat"><b>${fmt(+s.viewCount)}</b><small>views</small></div><div class="stat"><b>${fmt(+s.videoCount)}</b><small>videos</small></div></div>
+  <h2>Latest video</h2><div class="card"><img class="big" src="${thumb(v)}" alt=""><p>${esc(v.snippet.title)}</p>
+  <div class="grid"><div><small>vs your usual</small><br>${pct(p)}</div><div><small>views</small><br>${fmt(views(v))}</div><div><small>rank of last 10</small><br>${rank}/${Math.min(10,VIDS.length)}</div></div>
+  <small>Compares views per day with your previous 10 uploads. Very new videos naturally run high.</small></div>
+  <h2>Goals</h2>${goal(+s.subscriberCount,'Subscribers')}${goal(+s.viewCount,'Views')}
+  <h2>Your best recent performers</h2>${[...VIDS].sort((a,b)=>vpd(b)-vpd(a)).slice(0,5).map(x=>vrow(x)).join('')}
+  <button class="alt" id="ref">Refresh</button>`;
+  $('#ref').onclick=()=>go('home',true);
+},
+async opt(el){
+  if(need()){el.innerHTML=need();return}
+  await loadMe();
+  el.innerHTML=`<button id="draft">Score a new upload before publishing</button><h2>Or improve a published video</h2>`+VIDS.map((v,i)=>{return vrow(v,` · ${pct(perf(v,baseline(v)))}`,`data-i="${i}" style="cursor:pointer"`)}).join('');
+  el.querySelectorAll('[data-i]').forEach(c=>c.onclick=()=>editor(el,VIDS[c.dataset.i]));
+  $('#draft').onclick=()=>editor(el);
+},
+async res(el){
+  el.innerHTML=need()||`<div class="card"><input id="kw" placeholder="Keyword, e.g. South African whisky"><button id="go">Research</button> <small>Uses 1 of your 100 daily searches</small></div><div id="out"></div>`;
+  if(need())return;
+  const run=async()=>{
+    const q=$('#kw').value.trim(),out=$('#out');if(!q)return;
+    out.innerHTML='<div class="card dim">Searching…</div>';
+    try{
+      const [sg,r]=await Promise.all([suggest(q),yt('search',{part:'snippet',type:'video',q,maxResults:25})]);
+      const vs=await videosById(r.items.map(i=>i.id.videoId));
+      if(!vs.length){out.innerHTML='<div class="card">No videos found.</div>';return}
+      const ch=(await yt('channels',{part:'statistics',id:[...new Set(vs.map(v=>v.snippet.channelId))].join(',')})).items;
+      const subs=Object.fromEntries(ch.map(c=>[c.id,+c.statistics.subscriberCount||0]));
+      const demand=Math.round(Math.min(100,Math.log10(median(vs.map(vpd))+1)*33));
+      const big=vs.filter(v=>subs[v.snippet.channelId]>100000).length/vs.length;
+      const exact=vs.filter(v=>v.snippet.title.toLowerCase().includes(q.toLowerCase())).length/vs.length;
+      const comp=Math.round(big*60+exact*40);
+      const total=Math.round(demand*.6+(100-comp)*.4);
+      out.innerHTML=`<div class="card grid"><div class="stat"><b class="${cls(total)}">${total}</b><small>opportunity</small></div><div class="stat"><b>${demand}</b><small>demand</small></div><div class="stat"><b>${comp}</b><small>competition</small></div></div>
+      <small>Estimates from the top ${vs.length} results, not YouTube search volume.</small>
+      ${sg.length?`<h2>What people type</h2>${sg.slice(0,12).map(x=>`<span class="tag" data-k="${esc(x)}">${esc(x)}</span>`).join('')}`:''}
+      <h2>Top videos, fastest first</h2>${[...vs].sort((a,b)=>vpd(b)-vpd(a)).slice(0,10).map(v=>`<a style="color:inherit;text-decoration:none" target="_blank" rel="noopener" href="https://youtu.be/${esc(v.id)}">${vrow(v,`· ${esc(v.snippet.channelTitle)} (${fmt(subs[v.snippet.channelId]||0)} subs)`)}</a>`).join('')}`;
+      out.querySelectorAll('[data-k]').forEach(t=>t.onclick=()=>{$('#kw').value=t.dataset.k;run()});
+    }catch(e){out.innerHTML=errBox(e)}
+  };
+  $('#go').onclick=run;$('#kw').onkeydown=e=>{if(e.key==='Enter')run()};
+},
+async comp(el){
+  if(need()){el.innerHTML=need();return}
+  const list=load('comp',[]);
+  el.innerHTML=`<div class="card"><input id="h" placeholder="@channelhandle"><button id="add">Add competitor</button></div>${list.map(h=>`<span class="tag" data-x="${esc(h)}">${esc(h)} ✕</span>`).join('')}<div id="out"></div>`;
+  $('#add').onclick=async()=>{const h=$('#h').value.trim();if(!h)return;try{const c=await channel(h);const n=c.snippet.customUrl||c.id;if(!list.includes(n))list.push(n);save('comp',list);go('comp')}catch(e){$('#out').innerHTML=errBox(e)}};
+  el.querySelectorAll('[data-x]').forEach(t=>t.onclick=()=>{save('comp',list.filter(h=>h!==t.dataset.x));go('comp')});
+  if(!list.length){$('#out').innerHTML='<div class="card dim">Add whisky channels you admire. Their breakout videos show which topics are working.</div>';return}
+  $('#out').innerHTML='<div class="card dim">Loading…</div>';
+  const hits=[];let rows='';
+  for(const h of list){try{
+    const c=await channel(h),vs=await uploads(c,25),m=median(vs.map(vpd));
+    rows+=`<div class="card row"><span class="grow">${esc(c.snippet.title)}</span><small>${fmt(+c.statistics.subscriberCount)} subs · ${fmt(m)} views/day typical</small></div>`;
+    vs.forEach(v=>{const x=m?vpd(v)/m:0;if(x>=1.5)hits.push({v,x,n:c.snippet.title})});
+  }catch(e){rows+=errBox(e)}}
+  hits.sort((a,b)=>b.x-a.x);
+  $('#out').innerHTML=rows+'<h2>Breakout videos</h2>'+(hits.slice(0,15).map(o=>vrow(o.v,`· <span class="pill good">${o.x.toFixed(1)}×</span> ${esc(o.n)}`)).join('')||'<div class="card dim">No breakouts in their recent uploads.</div>');
+},
+async coach(el){
+  el.innerHTML=`<div class="card"><button id="ideas">5 video ideas for today</button> <button class="alt" id="shorts">5 Shorts hooks</button><textarea id="q" placeholder="Ask your coach anything"></textarea><button id="ask">Ask</button></div><div id="out"></div>`;
+  const ctx=async()=>{try{if(S.yt){await loadMe();return '\nMy recent videos (title: views per day):\n'+VIDS.slice(0,20).map(v=>`${v.snippet.title}: ${vpd(v).toFixed(0)}`).join('\n')}}catch{}return''};
+  const run=async p=>askInto($('#out'),p+await ctx());
+  $('#ideas').onclick=()=>run('Give me 5 video ideas. For each: title under 70 characters, thumbnail text of up to 4 words, first 10 seconds, and why it fits my data.');
+  $('#shorts').onclick=()=>run('Give me 5 YouTube Shorts ideas with a spoken hook for the first 2 seconds.');
+  $('#ask').onclick=()=>{const q=$('#q').value.trim();if(q)run(q)};
+},
+async th(el){
+  el.innerHTML=`<div class="card">Test a thumbnail before you upload it.<input type="file" id="f" accept="image/*"><input id="t" placeholder="Video title"></div><div id="prev"></div><div id="out"></div>`;
+  $('#f').onchange=e=>{const file=e.target.files[0];if(!file)return;const img=new Image(),u=URL.createObjectURL(file);
+    img.onload=()=>{
+      const c=document.createElement('canvas');c.width=1280;c.height=Math.round(1280*img.height/img.width);const g=c.getContext('2d');g.drawImage(img,0,0,c.width,c.height);
+      const d=g.getImageData(0,0,c.width,c.height).data;let l=[];for(let i=0;i<d.length;i+=400)l.push(.2126*d[i]+.7152*d[i+1]+.0722*d[i+2]);
+      const mean=l.reduce((a,b)=>a+b,0)/l.length,con=Math.sqrt(l.reduce((a,b)=>a+(b-mean)**2,0)/l.length);
+      const data=c.toDataURL('image/jpeg',.85),r=img.width/img.height;
+      const chk=[[Math.abs(r-16/9)<.02,'16:9 shape'],[img.width>=1280,'At least 1280 px wide'],[mean>60&&mean<200,'Not too dark or washed out'],[con>50,'Strong contrast']];
+      $('#prev').innerHTML=`<div class="card"><small>Phone feed</small><img class="big" src="${data}"><p>${esc($('#t').value)}</p><small>Sidebar size. Can you still read it?</small><br><img class="th" src="${data}"><ul class="check">${chk.map(([ok,t])=>`<li><span class="${ok?'good':'bad'}">${ok?'✓':'✗'}</span> ${t}</li>`).join('')}</ul><button id="crit">AI critique</button></div>`;
+      $('#crit').onclick=()=>askInto($('#out'),`Critique this YouTube thumbnail for the title "${$('#t').value}". Give a score out of 10, what a phone viewer notices first, and 3 concrete fixes.`,{mime_type:'image/jpeg',data:data.split(',')[1]});
+      URL.revokeObjectURL(u);
+    };img.src=u};
+},
+async set(el){
+  el.innerHTML=`<div class="card"><label>Channel handle</label><input id="handle" value="${esc(S.handle)}"><label>YouTube Data API key (required)</label><input id="yt" type="password" autocomplete="off" value="${esc(S.yt)}"><label>Gemini API key (optional, for AI)</label><input id="gem" type="password" autocomplete="off" value="${esc(S.gem)}"><label>About your channel (guides the AI)</label><textarea id="niche">${esc(S.niche)}</textarea><button id="sv">Save</button></div>
+  <div class="card"><b>Get the free keys</b><p>1. YouTube: console.cloud.google.com → new project → enable “YouTube Data API v3” → Credentials → Create API key. Restrict it to that API and to your app’s web address.<br>2. Gemini: aistudio.google.com → Get API key. Use a project without billing to stay on the free tier.</p><small>Keys stay in this browser and are sent only to Google. Google may use free-tier Gemini requests to improve its products.</small></div>`;
+  $('#sv').onclick=()=>{for(const k of ['handle','yt','gem','niche'])S[k]=$('#'+k).value.trim();save('set',S);ME=null;go('home')};
+}
+};
+function editor(el,v){
+  const sn=v?.snippet||{title:'',description:'',tags:[]};
+  el.innerHTML=`<button class="alt" data-go="opt">← Back</button><div class="card"><input id="kw" placeholder="Target keyword, e.g. Macallan 15 review"><input id="ti" placeholder="Title"><textarea id="de" placeholder="Description" style="min-height:180px"></textarea><textarea id="tg" placeholder="Tags, separated by commas"></textarea><button id="ai">AI: improve it</button></div><div class="card" id="sc"></div><div id="out"></div>`;
+  $('#ti').value=sn.title;$('#de').value=sn.description;$('#tg').value=(sn.tags||[]).join(', ');
+  const tags=()=>$('#tg').value.split(',').map(x=>x.trim()).filter(Boolean);
+  const upd=()=>$('#sc').innerHTML=checklist(score($('#ti').value,$('#de').value,tags(),$('#kw').value));
+  ['kw','ti','de','tg'].forEach(i=>$('#'+i).oninput=upd);upd();
+  $('#ai').onclick=()=>askInto($('#out'),`Improve this video's SEO. Give 5 titles (40-70 characters), a description of 120+ words with the keyword early, 15 tags, 3 hashtags, a pinned comment and 3 short thumbnail texts. Do not invent tasting notes, prices or timestamps.\nKeyword: ${$('#kw').value}\nTitle: ${$('#ti').value}\nDescription: ${$('#de').value}\nTags: ${tags().join(', ')}`);
+  scrollTo(0,0);
+}
+const TABS=[['home','🏠','Home'],['opt','📈','Optimize'],['res','🔎','Research'],['comp','👀','Rivals'],['coach','💡','Coach'],['th','🖼️','Thumbs'],['set','⚙️','Setup']];
+let RUN=0;
+async function go(t,force){
+  TAB=t;const run=++RUN;if(force)ME=null;
+  $('#nav').innerHTML=TABS.map(([k,i,l])=>`<button data-go="${k}" class="${k===t?'on':''}"><span>${i}</span>${l}</button>`).join('');
+  const el=document.createElement('div');el.innerHTML='<div class="card dim">Loading…</div>';
+  $('#view').replaceChildren(el);scrollTo(0,0);
+  try{await screens[t](el)}catch(e){if(run===RUN)el.innerHTML=errBox(e)}
+}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-go]');if(b)go(b.dataset.go)});
+searches();go(S.yt?'home':'set');
+</script>
+</body>
+</html>
